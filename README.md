@@ -1,26 +1,70 @@
 # AirLLM Live
 
-Boot an offline Qwen2.5-7B-Instruct chat and inference server from a Debian 13 live image, in QEMU or from a Ventoy USB drive. The project includes an experimental **Loop Transformer** mode that reuses the original model weights.
+[Versione inglese](https://github.com/vroby65/airllm.asm/tree/main) · [Codice del Loop Transformer](loop/qwen_loop.py)
 
-[Italian documentation](README.it.md) · [Maintainer notes](agent/README.md)
+Live AMD64 per avviare direttamente un'API di inferenza con QEMU o Ventoy. La ISO contiene Debian 13 e Qwen2.5-7B-Instruct in due formati. Le modalità rapide usano il GGUF Q4_K_M di 4,4 GiB e la modalità loop usa i Safetensors BF16 già suddivisi in build. Chat e API funzionano offline fin dal primo avvio.
 
-## Three boot modes
+La configurazione è pensata per l'Acer Nitro V15 con Ryzen 5 7535HS e RTX 2050 da 4 GB. Usa fino a sei thread, AVX2, un contesto da 16.384 token, cache KV Q8 e una richiesta di generazione alla volta. GRUB avvia la modalità **Solo CPU** per impostazione predefinita. La voce **Nitro / Vulkan** prova la GPU NVIDIA via Mesa NVK o la GPU AMD e riparte su CPU se il server Vulkan non è pronto entro 75 secondi dal lancio. [Mesa NVK](https://docs.mesa3d.org/drivers/nvk.html)
 
-| Boot menu | Backend | What it does |
+La voce **AirLLM con loop** usa su CPU il backend AirLLM del progetto originale. Lo split fatto in build produce 28 file per i layer del decoder e tre file per embedding, norma finale e testa. La live riusa `chat.py` e `qwen_loop.py` originali. Carica un layer per volta, ripete gli indici 11–16 tre volte con interpolazione a un terzo e conserva le voci KV del primo passaggio. La generazione è più lenta delle modalità rapide, specialmente da USB e con poca cache disco.
+
+## Avvio
+
+Con QEMU/KVM su un host x86-64-v3, dalla cartella del progetto:
+
+```bash
+./run-qemu.sh
+./run-qemu.sh uefi
+```
+
+Avvia una delle due modalità con QEMU e Python 3 sull'host. La VM usa 8 GiB, 6 vCPU e rete NAT. Il launcher prova la porta host 8080, poi 8081 e infine sceglie una porta libera. All'avvio stampa l'URL da usare. Per richiedere una porta precisa usa `AIRLLM_PORT=8082 ./run-qemu.sh`. La modalità UEFI richiede OVMF.
+
+Per Ventoy, copia `build/airllm.asm.iso` sulla partizione dati exFAT o su un altro filesystem che supporta file oltre 4 GiB, poi seleziona l'ISO nel menu Ventoy. Usa UEFI con Secure Boot disattivato per questa immagine GRUB. Ethernet si configura via DHCP. Lascia collegato il supporto di avvio durante l'uso. [Documentazione Ventoy](https://www.ventoy.net/en/doc_grub2boot.html)
+
+## Wi-Fi, chat e file dalla console
+
+La console del Nitro usa la tastiera italiana fin dall'accesso. Se avvii QEMU nella console seriale, i caratteri digitati seguono la mappa della tastiera dell'host.
+
+- `airllm-wifi` apre il menu per selezionare una rete. `airllm-wifi "Nome della rete"` chiede direttamente la password senza scriverla nella riga di comando. Il profilo viene salvato in `/etc/NetworkManager/system-connections/`. Se la scheda non compare, controlla `sudo rfkill list`, `sudo iw dev` e `sudo journalctl -b -k | grep -Ei 'mt7921|firmware'`.
+- `airllm-chat` avvia la chat locale con streaming e conserva il contesto fino a `Ctrl+D`. Ogni conversazione viene salvata in `~/Dati` come file Markdown. La chat usa il server incluso nella stessa live e può funzionare offline.
+- `nano ~/Dati/nota.txt` crea o modifica un file. In Nano usa `Ctrl+O`, Invio e `Ctrl+X` per salvare e uscire.
+
+La home e i profili Wi-Fi sono scrivibili durante ogni sessione. Per ritrovarli dopo il riavvio, collega il file dati ext4 da 1 GiB incluso nella build, `build/airllm.asm-data.dat`.
+
+In modalità CPU la lettura dei pesi dalla chiavetta prosegue al primo prompt. Se la chat segnala che il servizio si è fermato, usa `sudo journalctl -b -u airllm -n 35 --no-pager` per vedere l'errore.
+
+**Su Ventoy**, copia `airllm.asm.iso` e `airllm.asm-data.dat` nella radice della partizione dati. Copia [ventoy.json](ventoy/ventoy.json) nella cartella `ventoy/` della chiavetta o aggiungi la voce `persistence` alla configurazione esistente. Se i file si trovano in altre cartelle, usa i relativi percorsi nel JSON. Dal menu Ventoy scegli l'avvio con il file dati. [Plugin Persistence di Ventoy](https://www.ventoy.net/en/plugin_persistence.html)
+
+**In QEMU**, collega il disco dati così:
+
+```bash
+AIRLLM_DATA=build/airllm.asm-data.dat ./run-qemu.sh uefi
+```
+
+`airllm-info` indica se la persistenza è attiva. Spegni con `sudo poweroff` prima di rimuovere la chiavetta. Il file dati contiene anche le password Wi-Fi salvate e va custodito come la chiavetta.
+
+## API per gli harness
+
+Esegui `airllm-info` nella console live per leggere l'indirizzo IP e la chiave generata per l'avvio corrente. Il modello si chiama `qwen2.5-7b-instruct`. Gli harness possono eseguire i propri strumenti e restituirne il risultato al modello attraverso l'API. In modalità **AirLLM con loop** usa `/v1/models` e `/v1/chat/completions`, anche con streaming e strumenti. Le modalità **Solo CPU** e **Nitro / Vulkan** espongono gli endpoint sotto. [Documentazione di llama.cpp](https://github.com/ggml-org/llama.cpp/blob/81df3f7cfaa6f99de14e792b38d5771bf427383e/tools/server/README.md)
+
+| Client | URL base in QEMU con porta predefinita disponibile | Endpoint |
 | --- | --- | --- |
-| **Solo CPU** (CPU only) | llama.cpp, Q4_K_M GGUF (4.4 GiB) | Default mode; no GPU required. |
-| **Nitro / Vulkan** | llama.cpp, Q4_K_M GGUF | Tries the NVIDIA or AMD GPU and falls back to CPU if the server is not ready within 75 seconds. |
-| **AirLLM con loop** (AirLLM with loop) | AirLLM on CPU, layer-split BF16 Safetensors (about 15 GiB) | Streams decoder layers from disk and repeats a block of six middle layers. Slower, especially from USB. |
+| OpenAI compatibile | `http://127.0.0.1:8080/v1` | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/responses` |
+| Anthropic compatibile | `http://127.0.0.1:8080` | `POST /v1/messages`, `POST /v1/messages/count_tokens` |
 
-### What the loop changes
+In QEMU usa la porta stampata dal launcher. All'avvio da USB usa l'IP indicato da `airllm-info` al posto di `127.0.0.1` e accedi dalla stessa rete. L'API della live usa HTTP e richiede la chiave per la generazione. La rotta pubblica `/health` segnala quando il modello è pronto.
 
-The loop is implemented in [`loop/qwen_loop.py`](loop/qwen_loop.py), not in a separate checkpoint. Decoder layers at indices 11–16 run three times. Each pass is blended into the running hidden state with a weight of one third. The key/value cache written by the first pass is retained. The fast CPU and Vulkan modes do not apply the loop. This is an inference experiment, not a fine-tune or a claim of improved quality.
+```bash
+read -rsp 'Chiave API: ' AIRLLM_KEY; echo
+export AIRLLM_KEY
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $AIRLLM_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-7b-instruct","messages":[{"role":"user","content":"Spiega cos’è un file ISO in due frasi."}]}'
+```
 
-## Build the ISO
+## Ricostruzione e test
 
-This repository ships source code, not an ISO or model weights. Building it requires internet access; the resulting live system can run offline. The reference build targets AMD64 with x86-64-v3 (including AVX2). Allow at least 55 GiB of build space plus room for Docker images and caches.
-
-Install Docker, Git, GCC/G++, CMake, Ninja, Vulkan and OpenSSL development libraries, `glslc`, GRUB rescue tools for BIOS and UEFI, `xorriso`, `mtools`, `e2fsprogs` and `uv`. Then run from the repository root:
+Sul PC di build servono Docker, Git, GCC/G++, CMake, Ninja, le librerie di sviluppo Vulkan e OpenSSL, `glslc`, `grub-mkrescue` con i moduli BIOS e UEFI, `xorriso`, `mtools`, `e2fsprogs` e `uv`. Il repository contiene i sorgenti, non la ISO o i pesi del modello. Per la prima build tieni almeno 55 GiB liberi oltre allo spazio per immagini e cache Docker. Dalla radice del repository:
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp.git ../llama.cpp
@@ -36,54 +80,18 @@ loop/.venv/bin/hf download Qwen/Qwen2.5-7B-Instruct \
 (cd build && sha256sum -c airllm.asm.iso.sha256)
 ```
 
-The build pins a llama.cpp revision and creates `build/airllm.asm.iso` and a separate persistence image. Rebuilds reuse GGUF shards in `build/model/` and BF16 layer files in `build/loop-model/`.
+La build esporta una revisione di `llama.cpp`, prepara i layer con il divisore di AirLLM e incorpora nell'immagine anche il Python portabile con le librerie della `.venv`. Alle ricostruzioni riusa i pesi in `build/model/` e `build/loop-model/`. Crea il file dati la prima volta. Le licenze del motore e del modello sono nella directory `/licenses` della ISO.
 
-## Run in QEMU
-
-```bash
-./run-qemu.sh         # BIOS
-./run-qemu.sh uefi    # UEFI (requires OVMF)
-```
-
-The launcher uses QEMU/KVM on an x86-64-v3 host, with 8 GiB of guest RAM and six virtual CPUs. It prints the host URL and forwards the API only on localhost. It tries port 8080, then 8081, then another free port. Set `AIRLLM_PORT` to request a specific port.
-
-## Boot from Ventoy
-
-Copy `build/airllm.asm.iso` to a Ventoy data partition that supports files larger than 4 GiB. Boot in UEFI mode with Secure Boot disabled for this GRUB image. Leave the USB drive connected while the live system is running. Ethernet uses DHCP. The live console defaults to an Italian keyboard layout; this repository's English documentation does not change it.
-
-- `airllm-chat` starts the local chat and saves conversations as Markdown under `~/Dati`. Press Ctrl+D to leave.
-- `airllm-info` shows the service address, current API key and persistence status.
-- `airllm-wifi` opens Wi-Fi setup.
-
-To retain chats and Wi-Fi profiles across boots, copy `build/airllm.asm-data.dat` to the USB data partition and use [the supplied Ventoy persistence configuration](ventoy/ventoy.json). Keep that data file private: it can contain saved Wi-Fi passwords. In QEMU, use:
+Per verificare lo split e la parità del loop con un modello di prova:
 
 ```bash
-AIRLLM_DATA=build/airllm.asm-data.dat ./run-qemu.sh uefi
-```
-
-## Use the local API
-
-All modes provide OpenAI-compatible `GET /v1/models` and `POST /v1/chat/completions`, including streaming. The fast llama.cpp modes also expose `POST /v1/responses` and Anthropic-compatible `POST /v1/messages` and `POST /v1/messages/count_tokens`. Tool calls describe actions for the client to handle; the server does not run the tools.
-
-Use the address shown by `airllm-info` on a USB boot, or the URL printed by the QEMU launcher. The service uses plain HTTP; keep it on a trusted network.
-
-```bash
-read -rsp 'API key: ' AIRLLM_KEY; echo
-curl -fsS http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $AIRLLM_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"qwen2.5-7b-instruct","messages":[{"role":"user","content":"Explain what an ISO image is in two sentences."}]}'
-```
-
-## Test
-
-```bash
-python3 -m unittest discover -s tests -p test_chat.py -v
 loop/.venv/bin/python tests/check_layer_package.py ./loop
 ```
 
-The layer check uses a tiny model to verify pass order, logits and KV-cache behavior without loading the 7B checkpoint. For live API integration tests, boot the ISO, export `AIRLLM_KEY`, set `AIRLLM_URL` if needed, and run `python3 -m unittest discover -s tests -v`.
+Con la live avviata e `AIRLLM_KEY` esportata, dalla cartella del progetto:
 
-## Upstream projects
+```bash
+python3 -m unittest discover -s tests -v
+```
 
-[AirLLM](https://github.com/lyogavin/airllm) streams model layers; [llama.cpp](https://github.com/ggml-org/llama.cpp) provides the fast backend; [Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) supplies the model. The built ISO retains the model and llama.cpp license texts under `/licenses` and AirLLM's license in its Python package metadata.
+Imposta `AIRLLM_URL` se il server è raggiungibile a un indirizzo diverso da `http://127.0.0.1:8080`. Le prove coprono autenticazione, elenco modelli, generazione, streaming, chiamata a uno strumento, Responses e Messages.
