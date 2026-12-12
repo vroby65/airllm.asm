@@ -1,0 +1,5 @@
+build/
+.git/
+loop/.venv/
+loop/Qwen2.5-7B-Instruct/
+**/__pycache__/

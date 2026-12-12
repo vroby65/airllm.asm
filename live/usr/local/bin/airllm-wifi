@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -gt 1 ]; then
+    echo 'Uso: airllm-wifi [SSID]' >&2
+    exit 2
+fi
+
+sudo rfkill unblock wlan
+sudo nmcli radio wifi on
+if [ "$#" -eq 0 ]; then
+    exec sudo nmtui connect
+fi
+exec sudo nmcli --ask device wifi connect "$1"

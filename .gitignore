@@ -1,0 +1,10 @@
+/build/
+__pycache__/
+/loop/.venv/
+/loop/Qwen2.5-7B-Instruct/
+*.gguf
+*.safetensors
+*.iso
+*.dat
+.env
+.env.*

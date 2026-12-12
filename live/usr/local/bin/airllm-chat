@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+
+BASE = "http://127.0.0.1:8080"
+SERVICE_LOG = "sudo journalctl -b -u airllm -n 35 --no-pager"
+urlopen = build_opener(ProxyHandler({})).open
+
+
+def wait_for_model():
+    started = next_report = time.monotonic()
+    while time.monotonic() - started < 180:
+        phase = "Avvio del server locale"
+        try:
+            with urlopen(f"{BASE}/health", timeout=2) as response:
+                if json.load(response).get("status") == "ok":
+                    return
+        except HTTPError as error:
+            error.close()
+            if error.code != 503:
+                raise RuntimeError(f"Il server locale risponde con HTTP {error.code}. Log: {SERVICE_LOG}") from error
+            phase = "Caricamento del modello dalla ISO"
+        except (URLError, TimeoutError, ConnectionError):
+            pass
+        now = time.monotonic()
+        if now >= next_report:
+            state = subprocess.run(
+                ["systemctl", "show", "--property=ActiveState", "--value", "airllm.service"],
+                capture_output=True, text=True, check=False,
+            ).stdout.strip()
+            if state in {"failed", "inactive"}:
+                raise RuntimeError(f"Il servizio airllm si è fermato. Log: {SERVICE_LOG}")
+            if now - started >= 10:
+                print(f"{phase} ({int(now - started)} s)…", flush=True)
+            next_report = now + 10
+        time.sleep(1)
+    raise RuntimeError(f"Il modello non è pronto dopo 180 secondi. Log: {SERVICE_LOG}")
+
+
+def complete(messages, key):
+    request = Request(
+        f"{BASE}/v1/chat/completions",
+        data=json.dumps({"model": "qwen2.5-7b-instruct", "messages": messages, "stream": True}).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    reply = []
+    with urlopen(request, timeout=180) as response:
+        for line in response:
+            if not line.startswith(b"data: "):
+                continue
+            data = line[6:].strip()
+            if data == b"[DONE]":
+                return "".join(reply)
+            event = json.loads(data)
+            if "error" in event:
+                raise RuntimeError(event["error"]["message"])
+            for choice in event["choices"]:
+                text = choice["delta"].get("content") or ""
+                reply.append(text)
+                print(text, end="", flush=True)
+    raise RuntimeError("Risposta interrotta.")
+
+
+def main():
+    print("Attendo Qwen2.5-7B incluso nella ISO…", flush=True)
+    wait_for_model()
+    key = subprocess.check_output(["sudo", "-n", "cat", "/run/airllm/api-key"], text=True).strip()
+    folder = Path.home() / "Dati"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"chat-{datetime.now():%Y%m%d-%H%M%S-%f}.md"
+    messages = []
+    os.umask(0o077)
+    with path.open("x", encoding="utf-8", buffering=1) as saved:
+        print(f"Trascrizione in {path}. Ctrl+D per uscire.")
+        while True:
+            question = input("\nTu> ").strip()
+            if not question:
+                continue
+            turn = {"role": "user", "content": question}
+            print("\nAirLLM> ", end="", flush=True)
+            try:
+                reply = complete([*messages, turn], key)
+            except (URLError, TimeoutError, ConnectionError, RuntimeError) as error:
+                print(f"\n{error}", file=sys.stderr)
+                continue
+            print()
+            saved.write(f"## Tu\n\n{question}\n\n## AirLLM\n\n{reply}\n\n")
+            messages.extend([turn, {"role": "assistant", "content": reply}])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        print()
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

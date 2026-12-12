@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+printf 'API su porta 8080. Modello qwen2.5-7b-instruct.\n'
+ip -br -4 addr show scope global
+if mountpoint -q /home/live; then
+    printf 'Salvataggio persistente attivo per ~/Dati e i profili Wi-Fi.\n'
+else
+    printf 'Salvataggio in ~/Dati e profili Wi-Fi temporanei per questa sessione.\n'
+fi
+printf '\nChiave API\n'
+sudo cat /run/airllm/api-key

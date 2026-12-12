@@ -1,0 +1,8 @@
+{
+  "persistence": [
+    {
+      "image": "/airllm.asm.iso",
+      "backend": "/airllm.asm-data.dat"
+    }
+  ]
+}

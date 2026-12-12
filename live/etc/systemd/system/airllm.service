@@ -1,0 +1,20 @@
+[Unit]
+Description=airllm.asm inference API
+After=systemd-udev-trigger.service
+RequiresMountsFor=/run/live/medium
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=render video
+RuntimeDirectory=airllm
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+ExecStart=/usr/local/bin/airllm-serve
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

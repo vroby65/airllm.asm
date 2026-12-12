@@ -1,0 +1,6 @@
+airllm.asm
+  airllm-chat          Chat locale con salvataggio in ~/Dati
+  airllm-wifi          Connessione Wi-Fi e salvataggio della WPA
+  nano ~/Dati/nota.txt Editor per i tuoi file
+  airllm-info          Indirizzi, modello e chiave API
+  sudo poweroff        Spegnimento

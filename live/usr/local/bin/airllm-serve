@@ -1,0 +1,80 @@
+#!/bin/sh
+set -eu
+
+export LD_LIBRARY_PATH=/opt/airllm
+export XDG_RUNTIME_DIR=/run/airllm
+server=/opt/airllm/llama-server
+key=/run/airllm/api-key
+threads=$(nproc)
+if [ "$threads" -gt 6 ]; then
+    threads=6
+fi
+
+if [ ! -s "$key" ]; then
+    umask 077
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$key"
+    printf '\n' >> "$key"
+fi
+
+cmdline=" $(cat /proc/cmdline) "
+case "$cmdline" in
+    *' airllm.loop=1 '*)
+        printf 'airllm.asm: AirLLM con loop, pesi Safetensors dalla ISO\n'
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+        export PYTHONPATH=/opt/airllm-loop/packages:/run/live/medium/airllm-loop
+        exec /opt/airllm-loop/bin/python3.12 /usr/local/lib/airllm/serve_loop.py "$key" "$threads"
+        ;;
+esac
+
+set -- /run/live/medium/models/qwen2.5-7b-instruct-q4_k_m-00001-of-*.gguf
+model=$1
+if [ ! -r "$model" ] || [ ! -s "$model" ]; then
+    printf 'Modello GGUF mancante o illeggibile nella ISO: %s\n' "$model" >&2
+    exit 1
+fi
+
+set -- --model "$model" --alias qwen2.5-7b-instruct --host 0.0.0.0 --port 8080 \
+    --api-key-file "$key" --ctx-size 16384 --parallel 1 --threads "$threads" \
+    --threads-batch "$threads" --jinja --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0
+
+case "$cmdline" in
+    *' airllm.vulkan=1 '*)
+        gpu=
+        devices=/run/airllm/vulkan-devices
+        if timeout --kill-after=2s 10s "$server" --list-devices > "$devices" 2>&1; then
+            gpu=$(awk '
+            /^[[:space:]]*Vulkan[0-9]+:/ {
+                if ($0 ~ /NVIDIA|GeForce/ && !nvidia) nvidia = $1
+                if ($0 ~ /AMD|RADV/ && !amd) amd = $1
+            }
+            END {
+                device = nvidia ? nvidia : amd
+                sub(/:$/, "", device)
+                if (device) print device
+            }' "$devices")
+        else
+            printf 'airllm.asm: rilevamento Vulkan fallito o scaduto\n' >&2
+        fi
+        if [ -n "$gpu" ]; then
+            printf 'airllm.asm: avvio su %s\n' "$gpu"
+            "$server" "$@" --device "$gpu" --split-mode none --fit-target 768 &
+            gpu_pid=$!
+            deadline=$(($(date +%s) + 75))
+            while kill -0 "$gpu_pid" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do
+                if curl --noproxy '*' --fail --silent --max-time 1 http://127.0.0.1:8080/health >/dev/null; then
+                    wait "$gpu_pid"
+                    exit 0
+                fi
+                sleep 1
+            done
+            if kill -KILL "$gpu_pid" 2>/dev/null; then
+                sleep 1
+            fi
+        fi
+        printf 'airllm.asm: Vulkan non pronto, avvio su CPU\n' >&2
+        ;;
+esac
+
+printf 'airllm.asm: caricamento dalla ISO su CPU\n'
+export VK_DRIVER_FILES=/dev/null
+exec "$server" "$@" --device none --n-gpu-layers 0 --no-warmup
